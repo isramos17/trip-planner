@@ -31,5 +31,5 @@ In Transport, press "Find options" on a journey. You pick a result, check its pr
 - **Trains and buses** come from [Transitous](https://transitous.org/sources/), with timetables from many operators and map data from OpenStreetMap contributors. It is free for non-commercial apps whose code is published under an open-source licence. Enter the address of the published code in Settings to switch it on. It gives no prices.
 - **NS fares** are calculated from the published NS rates in `seed/ns-fares.json`, valid until 1 June 2027. Replace that file when NS changes its rates.
 
-## Data sources and third-party parts
-Licence texts of the parts by others are in `THIRD-PARTY-NOTICES.md`. `seed/ns-fares.json`: NS price list 2026, fare units and stations by Rijden de Treinen (CC0), compiled by ICTSander/ritkosten (MIT). `seed/airport-size.json`: route counts from OpenFlights (Open Database License), used only to rank airports.
+## Licence, data sources and third-party parts
+The app's own code is under the MIT licence, see `LICENSE`. Licence texts of the parts by others are in `THIRD-PARTY-NOTICES.md`. `seed/ns-fares.json`: NS price list 2026, fare units and stations by Rijden de Treinen (CC0), compiled by ICTSander/ritkosten (MIT). `seed/airport-size.json`: route counts from OpenFlights (Open Database License), used only to rank airports.
