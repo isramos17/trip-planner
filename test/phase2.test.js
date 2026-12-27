@@ -1,0 +1,31 @@
+import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { Store } from '../server/store.js'; import { sample } from './sample.js';
+const fresh = () => { const s = new Store(fs.mkdtempSync(path.join(os.tmpdir(), 'trip-'))); return { s, r: sample(s) }; };
+test('2. Moving a city updates dates and totals, and flags outdated options', () => {
+  const { s, r } = fresh(), a = s.bundle(r.t), p = a.trip.plan; s.setPlan(r.t, { ...p, stops: [p.stops[0], p.stops[2], p.stops[1], p.stops[3]] }); const b = s.bundle(r.t), e = b.evaluation;
+  assert.deepEqual(e.stops.map(x => [x.name, x.arrive, x.depart]), [['Barcelona', '2027-06-01', '2027-06-04'], ['Rome', '2027-06-04', '2027-06-07'], ['Ibiza', '2027-06-07', '2027-06-10'], ['Athens', '2027-06-10', '2027-06-12']]);
+  assert.ok(e.totals.total.unknown >= 4); assert.notEqual(e.totals.total.expected, a.evaluation.totals.total.expected); assert.ok(e.conflicts.some(c => c.code === 'needs_price' && c.optionId === r.stay)); assert.ok(e.conflicts.some(c => c.code === 'unused' && c.optionId === r.bi)); assert.equal(s.prices.history(r.stay)[0].records.length, 1);
+  assert.ok(b.canUndo); s.step(r.t, 'undo', 'redo'); assert.deepEqual(s.bundle(r.t).evaluation, a.evaluation); s.step(r.t, 'redo', 'undo'); assert.deepEqual(s.bundle(r.t).evaluation, e); s.close();
+});
+test('2b. Changing nights shifts later dates; a booking is flagged but never changed and still counted', () => {
+  const { s, r } = fresh(); s.book(r.t, r.ir, {}); const p = s.trip(r.t).plan; s.setPlan(r.t, { ...p, stops: p.stops.map((x, i) => (i ? x : { ...x, nights: 4 })) }); const b = s.bundle(r.t), e = b.evaluation; assert.equal(e.stops[2].arrive, '2027-06-08');
+  const o = b.transport.find(x => x.id === r.ir); assert.equal(o.segments[0].dep, '2027-06-07T10:00'); assert.equal(o.uiStatus, 'booked'); assert.ok(e.conflicts.some(c => c.code === 'booked_mismatch' && c.level === 'error')); assert.equal(e.totals.total.booked, 180); assert.ok(e.conflicts.some(c => c.code === 'after_end')); s.close();
+});
+test('5. A saved itinerary stays unchanged after later edits, while Price today updates', () => {
+  const { s, r } = fresh(), i = s.saveItinerary(r.t, { name: 'A' }), raw = s.db.get('SELECT snapshot FROM itineraries WHERE id=?', i).snapshot; let v = s.itineraries(r.t)[0]; assert.equal(v.today.totals.total.expected, v.saved.totals.total.expected); const was = v.saved.totals.total.expected;
+  s.prices.add(r.t, 'transport', r.ra, { currency: 'EUR', breakdown: { basis: 'person', base: 100 } }); s.update(r.t, 'cities', r.rom, { name: 'Changed', daily: { food: { low: 500, high: 500 }, currency: 'EUR' } }); const p = s.trip(r.t).plan; s.setPlan(r.t, { ...p, stops: p.stops.slice(0, 2) });
+  v = s.itineraries(r.t)[0]; assert.equal(v.saved.totals.total.expected, was); assert.equal(v.today.totals.total.expected, was + 90); assert.equal(v.stops[2].name, 'Rome'); assert.equal(v.today.changes.length, 1);
+  s.update(r.t, 'stays', r.stay, { checkOut: '2027-06-08' }); s.prices.add(r.t, 'stay', r.stay, { currency: 'EUR', breakdown: { nightly: 500 } }); assert.equal(s.itineraries(r.t)[0].today.totals.total.expected, was + 90, 'a price for other nights is not comparable');
+  s.remove(r.t, 'transport', r.bi); s.prices.add(r.t, 'transport', r.ra, { kind: 'unavailable' }); v = s.itineraries(r.t)[0]; assert.equal(v.today.unknown.length, 1); assert.equal(s.db.get('SELECT snapshot FROM itineraries WHERE id=?', i).snapshot, raw);
+  assert.throws(() => s.db.run("UPDATE itineraries SET snapshot='{}' WHERE id=?", i), /frozen/); assert.throws(() => s.saveItinerary(r.t, { name: 'A' }), /already exists/); const res = s.restoreItinerary(r.t, i); assert.equal(res.gone, 1); assert.equal(s.trip(r.t).plan.stops.length, 4);
+  s.saveItinerary(r.t, { name: 'B' }); s.patchItinerary(r.t, i, { isFinal: true }); s.duplicateItinerary(r.t, i); assert.equal(s.itineraries(r.t).filter(x => x.isFinal).length, 1); s.close();
+});
+test('12. Budget limits work for group and person, contingency only on unbooked', () => {
+  const { s, r } = fresh(), B = b => { s.updateTrip(r.t, { budget: b }); return s.bundle(r.t).evaluation; }; let e = B({ main: { on: true, amount: 2800, basis: 'group' }, total: { on: true, amount: 5000, basis: 'group' }, contingencyPct: 10 }); assert.equal(e.budget.main.state, 'over'); assert.equal(e.budget.main.remaining, -18); assert.equal(e.budget.total.state, 'ok'); assert.ok(e.conflicts.some(c => c.code === 'budget_main'));
+  assert.equal(e.budget.total.contingency, 389.8); assert.equal(B({ total: { on: true, amount: 4500 }, main: {} }).budget.total.state, 'risk'); e = B({ main: {}, total: { on: true, amount: 1300, basis: 'person' } }); assert.equal(e.budget.total.state, 'over'); assert.deepEqual(e.budget.total.who, [r.cat]); assert.ok(B({ main: { on: true, amount: 9000 }, total: { on: true, amount: 5000 } }).budget.nested);
+  assert.equal(B({ main: { on: false, amount: 1 }, total: {} }).budget.main.state, undefined); s.book(r.t, r.bi, {}); assert.equal(s.bundle(r.t).evaluation.budget.total.contingency, 377.8); s.close();
+});
+test('Breakdowns by category, city, day and traveller all add up to the total', () => { const { s, r } = fresh(), e = s.bundle(r.t).evaluation, sum = o => Math.round(Object.values(o).reduce((a, x) => a + x.expected, 0) * 100) / 100; for (const k of ['byCategory', 'byCity', 'byDay']) assert.equal(sum(e[k]), e.totals.total.expected, k); s.close(); });
+test('Shared expenses and who owes whom', () => {
+  const { s, r } = fresh(); s.insert(r.t, 'expenses', { title: 'Dinner', amount: 90, currency: 'EUR', paidBy: r.ana, travellerIds: [r.ana, r.ben, r.cat], category: 'food' }); s.insert(r.t, 'expenses', { title: 'Taxi', amount: 30, currency: 'EUR', paidBy: r.ben, travellerIds: [r.ben, r.cat], category: 'local' }); const b = s.bundle(r.t); assert.deepEqual(b.settle.net, { [r.ana]: 60, [r.ben]: -15, [r.cat]: -45 }); assert.deepEqual(b.settle.pay, [{ from: r.cat, to: r.ana, amount: 45 }, { from: r.ben, to: r.ana, amount: 15 }]); assert.equal(b.evaluation.budget.total.paid, 120); assert.throws(() => s.remove(r.t, 'travellers', r.ana), /expenses/); s.close();
+});

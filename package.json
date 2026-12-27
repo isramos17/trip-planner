@@ -1,0 +1,1 @@
+{"name":"trip-planner","version":"1.0.0","private":true,"type":"module","description":"Local multi-city travel planner","scripts":{"start":"node server/main.js --open","test":"node --test \"test/*.test.js\""},"engines":{"node":">=22.13"}}
