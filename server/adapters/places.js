@@ -44,6 +44,6 @@ export const starterCities = () => starter();
 export const starterInfo = (name, at) => { const s = starter().find(x => x.key === norm(name) && (!at?.lat || haversineKm(x, at) < 80)); if (!s) return null; const { key, ...r } = s; return r; };
 export function nearby(points, { km = 220, exclude = [] } = {}) {
   const ex = new Set(exclude.map(norm)), out = [];
-  for (const c of cities()) { if (ex.has(c.key) || (!c.starter && c.pop < 150000)) continue; let best = null; for (const p of points) { const d = haversineKm(p, c); if (d != null && d > 15 && d <= km && (!best || d < best.km)) best = { km: Math.round(d), near: p.name }; } if (best) out.push({ name: c.name, country: c.country, region: c.region, lat: c.lat, lng: c.lng, tz: c.tz, starter: !!c.starter, ...best }); }
+  for (const c of cities()) { if (ex.has(c.key) || (!c.starter && c.pop < 150000)) continue; let best = null; for (const p of points) { const d = haversineKm(p, c); if (d != null && d > 15 && d <= km && (!best || d < best.d || (d === best.d && p.name < best.near))) best = { d, near: p.name }; } if (best) out.push({ name: c.name, country: c.country, region: c.region, lat: c.lat, lng: c.lng, tz: c.tz, starter: !!c.starter, km: Math.round(best.d), near: best.near }); }
   return out.sort((a, b) => b.starter - a.starter || a.km - b.km).slice(0, 14);
 }

@@ -1,6 +1,6 @@
 import test from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 import { Store } from '../server/store.js'; import { start } from '../server/http.js'; import { sample, seg } from './sample.js'; import { connectionIssues, DEFAULTS } from '../shared/engine.js';
-import { addSegment, changeMode, missingTickets, normaliseSegments, replaceSegment, setSameTicket, tickets, transferMinutes } from '../shared/tickets.js'; import { company, foundSegments, toOption } from '../shared/found.js'; import { searchPlaces } from '../server/adapters/places.js';
+import { addSegment, changeMode, missingTickets, normaliseSegments, replaceSegment, setSameTicket, tickets, transferMinutes } from '../shared/tickets.js'; import { company, foundSegments, toOption } from '../shared/found.js'; import { searchPlaces, nearby } from '../server/adapters/places.js'; import { meetingPoints } from '../server/optimizer.js'; import { haversineKm } from '../shared/time.js';
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'trip-')), AMS = { name: 'Schiphol Airport', tz: 'Europe/Amsterdam', lat: 52.309, lng: 4.762 }, UT = { name: 'Utrecht Centraal', tz: 'Europe/Amsterdam', lat: 52.089, lng: 5.11 };
 const train = (dep, arr, x = {}) => ({ mode: 'train', number: '3000', operator: 'NS', trainType: 'ns', fareType: 'Full fare, 2nd class', from: UT, to: AMS, dep, arr, ...x }), fly = (dep, arr, x = {}) => ({ ...seg('FX1', 'BBB', dep, 'BCN', arr), from: { ...AMS, code: 'AMS' }, ...x });
 const mixed = (d = '2027-05-10', x = {}) => ({ separateTickets: true, segments: [train(`${d}T08:00`, `${d}T08:35`), fly(`${d}T11:30`, `${d}T13:50`)], ...x });
@@ -48,4 +48,12 @@ test('One segment is searched between its own places, not between the cities of 
   try { const t = (await J('POST', '/api/trips', { name: 'T', startDate: '2027-07-01', endDate: '2027-07-09', currency: 'EUR' })).id; await J('PUT', '/api/settings', { transitContact: 'https://github.com/a/b' }); const c = (await J('POST', `/api/trips/${t}/cities`, { name: 'Utrecht', lat: 52.09, lng: 5.12, tz: 'Europe/Amsterdam' })).cities.at(-1).id;
   await J('POST', `/api/trips/${t}/find`, { kind: 'ground', fromCityId: c, date: '2027-07-02', from: UT, to: AMS }); assert.equal(seen[0].from.name, 'Utrecht Centraal'); assert.equal(seen[0].to.name, 'Schiphol Airport');
   const p = await J('GET', `/api/trips/${t}/places?mode=train&q=`); assert.equal(p.results[0].name, 'Utrecht'); } finally { app.stop(); }
+});
+test('A free ticket costs 0 at a meeting point, not an unknown amount', () => {
+  const s = new Store(tmp()), r = sample(s); s.prices.add(r.t, 'transport', r.inAna, { currency: 'EUR', breakdown: { basis: 'person', base: 0 } });
+  const c = meetingPoints(s.context(r.t)).cities.find(x => x.name === 'Barcelona'); assert.equal(c.people.find(p => p.name === 'Ana Sample').cost, 0); assert.equal(c.unknown, 0); assert.equal(c.cost, 530); s.close();
+});
+test('A nearby place names the trip city that is really closest, in any order', () => {
+  const [x] = nearby([{ name: 'Barcelona', lat: 41.39, lng: 2.17 }], {}), at = (name, off) => ({ name, lat: x.lat + off, lng: x.lng }), far = at('Far', 0.4505), close = at('Close', 0.45), twin = at('Also close', 0.45), who = L => nearby(L, {}).find(n => n.name === x.name && n.country === x.country);
+  assert.equal(Math.round(haversineKm(far, x)), Math.round(haversineKm(close, x))); for (const L of [[far, close], [close, far]]) assert.equal(who(L).near, 'Close'); for (const L of [[close, twin], [twin, close]]) assert.equal(who(L).near, 'Also close'); assert.ok(Number.isInteger(who([close]).km));
 });
