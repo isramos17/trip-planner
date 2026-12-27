@@ -24,11 +24,19 @@ export function extraRoutes(app, on, S) {
   });
   on('GET', '/api/ns/stations', () => ({ stations: stationNames() }));
   on('GET', '/api/ns/fare', ({ q }) => nsFare(q.from, q.to));
+  const stopCache = new Map();
+  on('GET', '/api/trips/:t/places', async ({ p, q }) => {
+    const c = S().context(p.t), contact = S().settings().transitContact, seen = new Set(), trip = [...c.cities, ...c.travellers.flatMap(t => [t.start, t.end])].filter(x => x?.name && !seen.has(x.name) && seen.add(x.name)), mode = String(q.mode || 'train');
+    const stops = contact && !offline() && A.ground.stops && ['train', 'bus', 'ferry'].includes(mode) ? async t => { const k = `${mode}:${t.trim().toLowerCase()}`; if (!stopCache.has(k)) { const r = await A.ground.stops({ q: t.trim(), mode, contact }); if (stopCache.size > 500) stopCache.clear(); stopCache.set(k, r); } return stopCache.get(k); } : null;
+    return places.searchPlaces({ q: String(q.q || '').slice(0, 80), mode, trip, near: /^-?[\d.]+,-?[\d.]+$/.test(q.at || '') ? { lat: +q.at.split(',')[0], lng: +q.at.split(',')[1] } : c.cities.find(x => x.id === q.city), stops });
+  });
   on('POST', '/api/trips/:t/find', async ({ p, body }) => {
     const c = S().context(p.t), T = c.travellers.filter(t => body.travellerIds?.includes(t.id)), place = (id, end) => { if (id) return c.cities.find(x => x.id === id) || fail('City not found', 404); const t = T[0]; return (end ? (t?.end?.name ? t.end : t?.start) : t?.start) || {}; };
-    if (!body.fromCityId && !body.toCityId) fail('Choose two places first'); if (!/^\d{4}-\d\d-\d\d$/.test(body.date || '')) fail('Choose a date'); const from = place(body.fromCityId), to = place(body.toCityId, true), flight = body.kind === 'flight', cur = c.trip.currency;
+    // One segment is searched between its own two places. A place without a position uses the city of the journey.
+    const own = x => (x && Number.isFinite(x.lat) && Number.isFinite(x.lng) && Math.abs(x.lat) <= 90 && Math.abs(x.lng) <= 180 ? { name: String(x.name || x.code || 'place'), lat: x.lat, lng: x.lng, tz: x.tz, exact: !!x.exact } : null), pf = own(body.from), pt = own(body.to);
+    if (!body.fromCityId && !body.toCityId && !(pf && pt)) fail('Choose two places first'); if (!/^\d{4}-\d\d-\d\d$/.test(body.date || '')) fail('Choose a date'); const from = pf || place(body.fromCityId), to = pt || place(body.toCityId, true), flight = body.kind === 'flight', cur = c.trip.currency;
     if (!from.name || !to.name) return { status: 'no_place', message: 'Add a start location for this traveller first.' }; if (body.date < today()) return { status: 'none', message: 'This date is in the past.' }; if (offline()) return { status: 'off', message: 'The app is set to work offline.' };
-    const at = p => [p.lat, p.lng].map(x => (+x).toFixed(3)).join(), a = flight ? A.flightSearch : A.ground, k = `find:${a.id}:${at(from)}:${at(to)}:${body.date}:${flight ? [cur, body.codes?.from, body.codes?.to] : ''}`, hit = !body.fresh && S().cacheGet(k, flight ? 1 : 7); if (hit) return { ...hit, cached: true };
+    const at = p => [p.lat, p.lng].map(x => (+x).toFixed(3)).join() + (p.exact ? '!' : ''), a = flight ? A.flightSearch : A.ground, k = `find:${a.id}:${at(from)}:${at(to)}:${body.date}:${flight ? [cur, body.codes?.from, body.codes?.to] : ''}`, hit = !body.fresh && S().cacheGet(k, flight ? 1 : 7); if (hit) return { ...hit, cached: true };
     const r = flight ? await findFlights({ adapter: a, key: keys.get(a.id), from, to, codes: body.codes, date: body.date, currency: cur }) : await findGround({ adapter: a, contact: S().settings().transitContact, from, to, date: body.date, today: today() }); r.at = now(); if (r.status === 'ok') S().cacheSet(k, r); return r;
   });
   on('GET', '/api/trips/:t/climate/:c', async ({ p }) => {

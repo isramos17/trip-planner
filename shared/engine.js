@@ -2,6 +2,7 @@
 // It never reads the clock, network or database, so a frozen snapshot always gives the same answer.
 import { addDays, diffDays, dateRange, localToUtc, hotelDate, haversineKm, maxDate, minDate, weekday, hm } from './time.js';
 import { r2, num, allocate } from './money.js';
+import { separateAt, transferMinutes, kmBetween } from './tickets.js';
 
 export const DEFAULTS = {
   staleDays: 7, earlyCutoff: '05:00', contingencyPct: 10,
@@ -46,14 +47,17 @@ export function connectionIssues(o, S) {
   for (let i = 1; i < segs.length; i++) {
     const a = segs[i - 1], b = segs[i], w = T.legs[i].dep != null && T.legs[i - 1].arr != null ? (T.legs[i].dep - T.legs[i - 1].arr) / 60000 : null;
     const fly = a.mode === 'flight' && b.mode === 'flight', change = fly && a.to?.code && b.from?.code && a.to.code !== b.from.code;
-    const moved = change || (!fly && (a.to?.code || a.to?.name) && (b.from?.code || b.from?.name) && (a.to.code || a.to.name) !== (b.from.code || b.from.name));
+    const split = separateAt(o, i), mixed = (a.mode === 'flight') !== (b.mode === 'flight'), km = kmBetween(a.to, b.from), moved = change || (!fly && (a.to?.code || a.to?.name) && (b.from?.code || b.from?.name) && (a.to.code || a.to.name) !== (b.from.code || b.from.name) && !(km != null && km < 0.6));
+    const way = mixed || (km != null && km >= 2) ? transferMinutes(a.to, b.from, S, mixed) : 0;
     const where = a.to?.name || a.to?.code || 'the connection';
     if (change) out.push({ level: 'warn', code: 'airport_change', text: `Airport change: arrive at ${a.to.code}, leave from ${b.from.code}.` });
-    if (o.separateTickets) out.push({ level: 'warn', code: 'separate_tickets', text: `Separate tickets at ${where}: a delay is your own risk, and bags may need to be collected and checked in again.` });
+    if (split) out.push({ level: 'warn', code: 'separate_tickets', text: `Separate tickets at ${where}: a delay is your own risk${fly ? ', and bags may need to be collected and checked in again' : ''}.` });
+    if (!fly && km >= 2) out.push({ level: 'warn', code: 'transfer_between', text: `You travel about ${Math.round(km)} km yourself from ${a.to.name || a.to.code} to ${b.from.name || b.from.code}. Add it as a segment, or remember that its cost is not included.` });
     if (w == null) continue;
-    const need = change ? S.minConn.airportChange : o.separateTickets && (a.mode === 'flight' || b.mode === 'flight') ? S.minConn.separate : fly ? S.minConn.same : moved || a.mode === 'flight' || b.mode === 'flight' ? S.minConn.same : S.minConn.ground;
+    // Between a flight and another transport: leave the first, travel to the next stop, and be there as early as your settings say.
+    const need = mixed ? (num(S.after[a.mode]) ?? 0) + way + (num(S.before[b.mode]) ?? 0) : change ? S.minConn.airportChange : fly ? (split ? S.minConn.separate : S.minConn.same) : way ? Math.max(S.minConn.same, way + S.minConn.ground) : moved ? S.minConn.same : S.minConn.ground;
     if (w < 0) out.push({ level: 'error', code: 'connection_impossible', text: `Impossible connection at ${where}: the next segment leaves ${hm(-w)} before you arrive.` });
-    else if (w < need) out.push({ level: 'warn', code: 'tight', text: `Tight connection at ${where}: ${hm(w)}, below your ${hm(need)} minimum.` });
+    else if (w < need) out.push({ level: 'warn', code: 'tight', text: `Tight connection at ${where}: ${hm(w)}, below your ${hm(need)} minimum${mixed ? (b.mode === 'flight' ? ' (getting to the airport and checking in)' : ' (leaving the airport and getting to the next departure)') : ''}.` });
   }
   return out;
 }
@@ -123,7 +127,7 @@ export function evaluate(ctx, planArg) {
     const weights = extra.weights || Object.fromEntries((ids.length ? ids : allIds).map(i => [i, 1]));
     const base = { main: true, optionId: o.id, label: o.title || o.name || 'Option', ...extra, weights, date: extra.date, priceLabel: p.label, at: p.date, source: p.source, stale: p.stale };
     if (problem && !o.booked) return lines.push({ ...base, status: 'unknown', why: problem, needsPrice: true });
-    if (p.state !== 'ok') return lines.push({ ...base, status: 'unknown', needsPrice: p.state === 'needs_new', why: { needs_new: `Needs new price (${p.why})`, unknown: 'No price entered', unavailable: 'No longer available', no_fx: `No exchange rate for ${p.currency}` }[p.state] || 'No price entered' });
+    if (p.state !== 'ok') return lines.push({ ...base, status: 'unknown', needsPrice: p.state === 'needs_new', why: { needs_new: `Needs new price (${p.why})`, unknown: 'No price entered', unavailable: 'No longer available', no_fx: `No exchange rate for ${p.currency}`, partial: `Price missing for ${p.missing?.join('; ')}` }[p.state] || 'No price entered' });
     let fixed = null;
     if (p.shares && !extra.weights) { const conv = allocate(p.amount, p.shares); fixed = Object.keys(conv).length ? conv : null; if (Object.keys(p.shares).some(k => !allIds.includes(k))) fixed = null; }
     lines.push({ ...base, status: p.label === 'Booked' ? 'booked' : p.label === 'Estimate' ? 'estimate' : 'quoted', amount: p.amount, low: p.low, high: p.high, fixed });

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { haversineKm, validTz } from '../../shared/time.js';
 import { getJson } from './http.js';
+import { searchStations } from './ns.js';
 const load = f => JSON.parse(fs.readFileSync(new URL('../../seed/' + f, import.meta.url)));
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 let C, A, S;
@@ -28,6 +29,16 @@ export const openMeteoGeocoder = {
 export async function searchCities(q, online, adapter = openMeteoGeocoder) {
   const off = offlineCities(q); if (!online) return { results: off, online: false };
   try { const on = await adapter.search(q); return { results: [...off, ...on.filter(x => !off.some(o => haversineKm(o, x) < 15 && norm(o.name) === norm(x.name)))].slice(0, 15), online: true }; } catch (e) { return { results: off, online: false, error: e.message }; }
+}
+// Suggestions for one end of a segment: places of this trip first, then stations, airports and cities.
+export async function searchPlaces({ q, mode, trip = [], near, stops }) {
+  const k = norm(q), air = a => ({ kind: 'airport', code: a.code, name: a.name, detail: `${a.city}, ${a.country}`, lat: a.lat, lng: a.lng, tz: a.tz });
+  if (mode === 'flight') { if (k.length >= 2) return { results: searchAirports(q).map(air) }; const seen = new Set(); return { results: [near, ...trip].filter(p => p?.lat != null).flatMap(p => airportsNear(p)).filter(c => !seen.has(c) && seen.add(c)).slice(0, 12).map(c => air(airport(c))) }; }
+  if (near) trip = [...trip].sort((a, b) => (haversineKm(near, a) ?? 1e6) - (haversineKm(near, b) ?? 1e6));
+  const mine = trip.filter(p => !k || norm(p.name).includes(k)).map(p => ({ kind: 'trip', name: p.name, detail: 'in this trip', lat: p.lat ?? null, lng: p.lng ?? null, tz: p.tz })); if (k.length < 2) return { results: mine };
+  let error; const st = mode === 'train' ? searchStations(q) : [], far = (x, L) => !L.some(y => haversineKm(x, y) < 0.6); if (stops && k.length >= 3) try { st.push(...(await stops(q)).filter(x => far(x, st))); } catch (e) { error = e.message; }
+  const own = new Set(mine.map(x => norm(x.name))), towns = offlineCities(q).filter(c => !own.has(norm(c.name))).slice(0, 5).map(c => ({ kind: 'city', name: c.name, detail: [c.region, c.country].filter(Boolean).join(', '), lat: c.lat, lng: c.lng, tz: c.tz }));
+  return { results: [...mine, ...st.slice(0, 8), ...searchAirports(q).slice(0, 3).map(air), ...towns].slice(0, 16), error };
 }
 export const starterCities = () => starter();
 export const starterInfo = (name, at) => { const s = starter().find(x => x.key === norm(name) && (!at?.lat || haversineKm(x, at) < 80)); if (!s) return null; const { key, ...r } = s; return r; };

@@ -19,8 +19,15 @@ export const serpApiFlights = {
   },
 };
 const RAIL = { HIGHSPEED_RAIL: 'train', LONG_DISTANCE: 'train', NIGHT_RAIL: 'train', REGIONAL_FAST_RAIL: 'train', REGIONAL_RAIL: 'train', RAIL: 'train', SUBURBAN: 'train', COACH: 'bus', BUS: 'bus', FERRY: 'ferry' }, LOCAL = new Set(['BUS', 'TRAM', 'SUBWAY', 'METRO', 'SUBURBAN', 'FUNICULAR', 'CABLE_CAR', 'AERIAL_LIFT', 'AREAL_LIFT', 'OTHER']);
+const STOPS = { train: /RAIL|LONG_DISTANCE|SUBURBAN/, bus: /COACH|BUS/, ferry: /FERRY/ };
 export const transitous = {
   id: 'transitous', name: 'Transitous (open timetables)', sourcesUrl: 'https://transitous.org/sources/',
+  // Stations and stops by name, most important first. Only what was typed is sent.
+  async stops({ q, mode, contact }) {
+    const r = await getJson(`https://api.transitous.org/api/v1/geocode?${new URLSearchParams({ text: q, type: 'STOP', language: 'en' })}`, { timeout: 6000, headers: { 'user-agent': `TripPlanner/1.0 (+${contact})` } }), out = [], nm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), k = nm(q), first = x => (nm(x.name).startsWith(k) ? 1 : 0);
+    for (const x of (Array.isArray(r) ? r : []).filter(x => validTz(x.tz) && Math.abs(x.lat) <= 90 && x.modes?.some(m => (STOPS[mode] || STOPS.train).test(m))).sort((a, b) => first(b) - first(a) || (b.importance || 0) - (a.importance || 0))) { const p = { kind: 'station', name: x.name, detail: [...new Set([(x.areas || []).filter(a => a.default)[0]?.name || (x.areas || [])[1]?.name, x.country])].filter(Boolean).join(', '), lat: x.lat, lng: x.lon, tz: x.tz }; if (!out.some(o => haversineKm(o, p) < 0.5)) out.push(p); }
+    return out.slice(0, 8);
+  },
   async search({ from, to, date, contact }) {
     const at = new Date(localToUtc(`${date}T00:00`, from.tz)).toISOString(), P = p => `${p.lat},${p.lng}`, ask = more => getJson(`https://api.transitous.org/api/v6/plan?${new URLSearchParams({ fromPlace: P(from), toPlace: P(to), time: at, searchWindow: String(24 * 3600), timetableView: 'true', numItineraries: '8', detailedLegs: 'false', ...more })}`, { timeout: 45000, headers: { 'user-agent': `TripPlanner/1.0 (+${contact})` } });
     // Long-distance buses are asked for separately: next to a faster train the source leaves them out, and their stops are often far from the centre.
@@ -56,11 +63,12 @@ export async function findGround({ adapter, contact, from, to, date, today }) {
   const base = { source: adapter.name, sourcesUrl: adapter.sourcesUrl, date };
   if (!contact) return { ...base, status: 'off', message: 'Train and bus search is not switched on yet. It needs a source that allows this app.' };
   if ([from, to].some(p => p.lat == null || !validTz(p.tz))) return { ...base, status: 'no_place', message: 'Add latitude, longitude and time zone to both cities first.' };
+  if (haversineKm(from, to) < 1) return { ...base, status: 'none', message: 'The start and the end of this search are the same place. Choose another place for one of them.' };
   if (haversineKm(from, to) > 2500) return { ...base, status: 'none', message: 'These places are too far apart for a train or bus search.' };
   try {
     // Timetables are published some months ahead. If the date is not out yet, the same weekday in four or one weeks is used and marked.
     const refs = [date]; for (const w of [4, 1]) { const back = Math.ceil((diffDays(today, date) - w * 7) / 7) * 7; if (back > 0) refs.push(addDays(date, -back)); }
-    for (const ref of refs) { const r = await adapter.search({ from, to, date: ref, contact }), d = diffDays(ref, date), near = (s, c) => s.lat == null || s.lng == null || haversineKm(s, c) <= 30, L = useful(tidy(r.options.filter(o => near(o.segments[0].from, from) && near(o.segments.at(-1).to, to)), ref, 500)).map(o => (isNsTrip(o) ? { ...o, ns: true } : o)); if (L.length) return { ...base, status: 'ok', warning: r.warning || '', basedOn: d ? ref : null, options: L.map(o => (d ? { ...o, segments: o.segments.map(s => ({ ...s, dep: shiftLocal(s.dep, d), arr: shiftLocal(s.arr, d), basedOn: ref })) } : o)).sort((a, b) => (a.segments[0].dep < b.segments[0].dep ? -1 : 1)) }; }
+    for (const ref of refs) { const r = await adapter.search({ from, to, date: ref, contact }), d = diffDays(ref, date), near = (s, c) => s.lat == null || s.lng == null || haversineKm(s, c) <= (c.exact ? 5 : 30), L = useful(tidy(r.options.filter(o => near(o.segments[0].from, from) && near(o.segments.at(-1).to, to)), ref, 500)).map(o => ({ ...o, ...(isNsTrip(o) ? { ns: true } : {}), segments: o.segments.map(s => (isNsTrip({ segments: [s] }) ? { ...s, ns: true } : s)) })); if (L.length) return { ...base, status: 'ok', warning: r.warning || '', basedOn: d ? ref : null, options: L.map(o => (d ? { ...o, segments: o.segments.map(s => ({ ...s, dep: shiftLocal(s.dep, d), arr: shiftLocal(s.arr, d), basedOn: ref })) } : o)).sort((a, b) => (a.segments[0].dep < b.segments[0].dep ? -1 : 1)) }; }
     return { ...base, status: 'none', message: 'No trains or buses were found. Not every operator publishes its timetable here.' };
   } catch (e) { return { ...base, status: 'error', message: e.message }; }
 }

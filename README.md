@@ -29,6 +29,7 @@ Choose Train, then Train type "NS". A normal fare is saved once and stays valid 
 In Transport, press "Find options" on a journey. You pick a result, check its price and record it. Nothing is saved without you.
 - **Flights** come from Google Flights through SerpApi and need your own SerpApi key (Settings). Prices are for one adult.
 - **Trains and buses** come from [Transitous](https://transitous.org/sources/), with timetables from many operators and map data from OpenStreetMap contributors. It is free for non-commercial apps whose code is published under an open-source licence. Enter the address of the published code in Settings to switch it on. It gives no prices.
+- **Several segments:** one option can mix transport types, for example a train and then a flight. Each segment has its own search. Segments on separate tickets get their own price, and the total stays incomplete until every ticket has one. The app checks if you have time to change, including check-in, with the times in your settings.
 - **NS fares** are calculated from the published NS rates in `seed/ns-fares.json`, valid until 1 June 2027. Replace that file when NS changes its rates.
 
 ## Licence, data sources and third-party parts

@@ -27,6 +27,7 @@ export function transportTotal(b, travellerIds) {
   const by = b.baggageBy || {};
   for (const t of travellerIds) bag += num(by[t]) || 0;
   let total = bag;
+  for (const t of Array.isArray(b.byTicket) ? b.byTicket : []) total += (num(t?.base) || 0) * mult;
   for (const p of ['base', 'taxes', 'seats', 'other']) total += (num(b[p]) || 0) * mult;
   for (const p of ['rental', 'fuel', 'tolls', 'parking', 'oneWay']) total += num(b[p]) || 0;
   return r2(total);
@@ -55,7 +56,7 @@ export function stayTotal(b, { nights, guests }) {
   const disc = num(b.discount) || 0, tax = touristTax(b.touristTax, { nights, guests, room: Math.max(0, room - disc) });
   return { room: r2(room), tax, total: r2(room + (num(b.cleaning) || 0) + (num(b.service) || 0) + tax + (num(b.other) || 0) - disc) };
 }
-export const hasAnyPrice = (b, type) => type === 'stay' ? num(b.nightly) != null || num(b.roomTotal) != null : PARTS_T.some(p => p !== 'baggage' && num(b[p]) != null);
+export const hasAnyPrice = (b, type) => type === 'stay' ? num(b.nightly) != null || num(b.roomTotal) != null : (Array.isArray(b.byTicket) && b.byTicket.some(t => num(t?.base) != null)) || PARTS_T.some(p => p !== 'baggage' && num(b[p]) != null);
 export const fmtEach = (n, cur) => fmtMoney(n, cur, true);
 export function fmtMoney(n, cur, cents) {
   if (n == null) return 'Unknown';

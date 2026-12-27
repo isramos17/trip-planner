@@ -7,6 +7,7 @@ import { id, now, fail, HttpError } from './util.js';
 import { evaluate, mergeSettings, optionTimes, connectionList, connectionIssues, baggageShortfall, settle } from '../shared/engine.js';
 import { isDate, isLocal, validTz, diffDays } from '../shared/time.js';
 import { num } from '../shared/money.js';
+import { normaliseSegments } from '../shared/tickets.js';
 import { parseListing, safeUrl } from '../shared/links.js';
 import { zipRead, zipWrite } from './zip.js';
 
@@ -110,7 +111,7 @@ export class Store {
     if (tb === 'transport') {
       if (!d.fromCityId && !d.toCityId) fail('Choose at least one trip city as the start or end of this journey');
       if (d.fromCityId && d.fromCityId === d.toCityId) fail('Start and end city are the same');
-      d.segments ||= []; if (!d.flexible && !d.segments.length) fail('Add at least one segment, or mark this as a rough estimate for any date');
+      d.segments ||= []; if (!d.flexible) Object.assign(d, normaliseSegments(d)); if (!d.flexible && !d.segments.length) fail('Add at least one segment, or mark this as a rough estimate for any date');
       d.segments.forEach((s, i) => { for (const [k, n] of [['dep', 'departure'], ['arr', 'arrival']]) if (s[k] && !isLocal(s[k])) fail(`Segment ${i + 1}: the ${n} time is not valid`); if (s.dep && !validTz(s.from?.tz)) fail(`Segment ${i + 1}: set the departure time zone`); if (s.arr && !validTz(s.to?.tz)) fail(`Segment ${i + 1}: set the arrival time zone`); });
       if (!d.flexible) { const T = optionTimes(d, mergeSettings(this.settings())); T.legs.forEach((l, i) => { if (l.min != null && l.min <= 0) fail(`Segment ${i + 1} arrives before it departs. Check the dates and time zones.`); if (l.min > 4320) fail(`Segment ${i + 1} takes longer than 3 days. Check the dates.`); }); }
       else if (d.durationMin != null && d.durationMin !== '' && !(num(d.durationMin) != null && num(d.durationMin) >= 0)) fail('Write the journey time as hours and minutes, for example 01:30');
@@ -214,7 +215,7 @@ export class Store {
     const o = this.anyOption(tid, oid) || fail('Option not found', 404), st = this.prices.state(o.type, o.data, this.trip(tid).data.currency, this.eff(tid));
     if (p.on === false) { const d = { ...o.data }; delete d.booked; this.write(o.table, oid, d); this.touch(tid); return; }
     if (o.data.booked) { this.write(o.table, oid, { ...o.data, booked: { ...o.data.booked, reference: p.reference ?? o.data.booked.reference } }); return; }
-    if (!st.recordId || st.state === 'needs_new' || st.state === 'unavailable') fail('Enter the price you paid first, then mark it as booked.');
+    if (!st.recordId || st.state === 'needs_new' || st.state === 'partial' || st.state === 'unavailable') fail('Enter the price you paid first, then mark it as booked.');
     if (st.label === 'Estimate') fail('The latest price is only an estimate. Enter the price you paid first.');
     this.db.tx(() => { this.select(tid, oid, true); this.write(o.table, oid, { ...this.anyOption(tid, oid).data, booked: { recordId: st.recordId, at: now(), reference: p.reference || '' } }); this.touch(tid); });
   }

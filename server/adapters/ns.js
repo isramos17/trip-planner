@@ -6,6 +6,7 @@ const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '
 let IX; const index = () => (IX ??= (() => { const m = new Map(); data().stations.forEach(([c, n], i) => { for (const x of [...n, c.length > 2 ? '' : '']) if (x && !m.has(norm(x))) m.set(norm(x), i); }); return m; })());
 // "Amsterdam" means its main station, so a plain city name also tries "<name> Centraal".
 export const station = name => { const k = norm(name); return k ? index().get(k + ' centraal') ?? index().get(k) ?? null : null; };
+export const searchStations = q => { const k = norm(q); return k.length < 2 ? [] : data().stations.filter(s => s[1].some(n => norm(n).startsWith(k) || norm(n).includes(' ' + k))).map(s => ({ kind: 'station', name: s[1][0], detail: 'NS station', lat: s[2] || null, lng: s[3] || null, tz: 'Europe/Amsterdam' })).sort((a, b) => /centraal/i.test(b.name) - /centraal/i.test(a.name) || a.name.length - b.name.length).slice(0, 8); };
 export const stationNames = () => data().stations.map(s => s[1][0]).sort();
 export function nsFare(from, to) {
   const d = data(), a = station(from), b = station(to), miss = [[from, a], [to, b]].filter(x => x[1] == null).map(x => x[0] || 'empty'); if (miss.length) return { status: 'unknown_station', message: `Not a known NS station: ${miss.join(', ')}` };

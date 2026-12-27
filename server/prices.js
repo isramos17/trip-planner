@@ -1,6 +1,7 @@
 import { transportTotal, transportShares, stayTotal, hasAnyPrice, r2, num, fmtMoney } from '../shared/money.js';
 import { diffDays } from '../shared/time.js';
 import { nsFixed, nsStations, nsRateChange } from '../shared/ns.js';
+import { tickets, nsTicket, ticketName, missingTickets } from '../shared/tickets.js';
 import { id, now, fail } from './util.js';
 
 const sorted = a => [...(a || [])].sort();
@@ -10,6 +11,8 @@ export function contextOf(type, o) {
   if (type === 'transport') {
     const s = o.segments || [], common = { travellers: sorted(o.travellerIds), fare: o.fareType || '', baggage: bag(o.baggage), refund: o.refundRules || '' };
     if (nsFixed(o)) return { dates: 'any date (fixed NS fare)', stations: nsStations(o), service: 'NS', ...common };
+    // In a mixed trip the NS part has a fixed fare, so only the dates and services of the other tickets matter.
+    const G = o.flexible ? [] : tickets(o); if (G.length > 1 && G.some(g => nsTicket(o, g))) { const at = f => G.map(g => (nsTicket(o, g) ? null : g.map(i => f(s[i])).join(' + '))); return { dates: at(x => (x.dep || '').slice(0, 10)).map(x => x ?? 'any date (NS)').join(', '), stations: G.filter(g => nsTicket(o, g)).map(g => nsStations({ segments: g.map(i => s[i]) }) + ` (${s[g[0]].fareType || ''})`).join(', '), service: at(x => [x.operator, x.number].filter(Boolean).join(' ')).map(x => x ?? 'NS').join(' + '), ...common }; }
     return { dates: o.flexible ? 'any date' : s.map(x => (x.dep || '').slice(0, 10)).join(', '), service: s.map(x => [x.operator, x.number].filter(Boolean).join(' ')).filter(Boolean).join(' + '), ...common };
   }
   return { checkIn: o.checkIn || '', checkOut: o.checkOut || '', nights: o.checkIn && o.checkOut ? diffDays(o.checkIn, o.checkOut) : 0, travellers: sorted(o.travellerIds), room: o.roomType || '', rooms: num(o.rooms) || 1, cancellation: o.cancellationTerms || '' };
@@ -96,10 +99,12 @@ export class Prices {
     }
     const meta = { ...base, recordId: rec.id, seriesId: ser.id, date: rec.at, source: rec.source, currency: rec.currency, orig: rec.amount, breakdown: rec.breakdown };
     if (rec.kind === 'unavailable') return { ...meta, state: 'unavailable', label: 'Unknown' };
-    const rate = this.convert(rec, cur), ns = type === 'transport' && nsFixed(o), today = now().slice(0, 10), travel = [today, o.segments?.[0]?.dep?.slice(0, 10) || (o.flexible && settings.tripDate) || ''].sort().at(-1), change = ns && !paid ? nsRateChange(rec.at.slice(0, 10), travel) : null,
-      staleWhy = change ? `NS fares are due to change on ${change}, after you saved this one` : undefined, stale = ns ? !!change : !paid && diffDays(rec.at.slice(0, 10), now().slice(0, 10)) > (num(settings.staleDays) ?? 7);
+    const rate = this.convert(rec, cur), ns = type === 'transport' && nsFixed(o), today = now().slice(0, 10), nsLeg = type === 'transport' && !ns && !o.flexible ? tickets(o).find((g, i, L) => L.length > 1 && nsTicket(o, g)) : null, travel = [today, o.segments?.[nsLeg ? nsLeg[0] : 0]?.dep?.slice(0, 10) || (o.flexible && settings.tripDate) || ''].sort().at(-1), change = (ns || nsLeg) && !paid ? nsRateChange(rec.at.slice(0, 10), travel) : null,
+      staleWhy = change ? `NS fares are due to change on ${change}, after you saved this one` : undefined, stale = ns ? !!change : !!change || !paid && diffDays(rec.at.slice(0, 10), now().slice(0, 10)) > (num(settings.staleDays) ?? 7);
     const label = paid ? 'Booked' : rec.label;
     if (!rate) return { ...meta, state: 'no_fx', label: 'Unknown', stale };
+    const gaps = type === 'transport' && rec.label !== 'Estimate' ? missingTickets(o, rec.breakdown) : [];
+    if (gaps.length) return { ...meta, state: 'partial', label: 'Unknown', stale, rate, known: r2(rec.amount * rate), missing: gaps.map(g => ticketName(o, g)) };
     const amount = r2(rec.amount * rate), ids = type === 'transport' ? cond.travellers : null;
     let shares = null;
     if (ids?.length) { const s0 = rec.label === 'Estimate' ? transportShares({}, rec.amount, ids) : transportShares(rec.breakdown, rec.amount, ids); shares = s0; }
@@ -108,7 +113,7 @@ export class Prices {
   // Per-series statistics, with real price moves separated from exchange-rate moves.
   stats(series, cur) {
     return series.map(s => {
-      const rs = s.records.filter(r => r.kind === 'price' && !r.void_reason).map(r => { const rate = this.convert(r, cur); return { ...r, rate, conv: rate == null ? null : r2(r.amount * rate) }; });
+      const rs = s.records.filter(r => r.kind === 'price' && !r.void_reason && !(r.breakdown?.byTicket || []).some(t => num(t?.base) == null)).map(r => { const rate = this.convert(r, cur); return { ...r, rate, conv: rate == null ? null : r2(r.amount * rate) }; });
       const out = { ...s, unavailable: s.records.filter(r => !r.void_reason).at(-1)?.kind === 'unavailable' };
       if (!rs.length) return out;
       const f = rs[0], l = rs.at(-1), okAll = rs.every(r => r.conv != null), sameCur = rs.every(r => r.currency === f.currency);
